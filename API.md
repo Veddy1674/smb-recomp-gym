@@ -186,7 +186,8 @@ All the RAM-reading utilities:
 \- **get_screen_x()** (Mario's X position on the screen from the left edge)  
 
 The environment's *state* is the RAM + PPUState (the latter contains information used for `get_frame`), **`copy()`** copies the entire environment state, **`equals(other: SMBEnv)`** and **`equals_any(envs: Iterable[SMBEnv])`** only compare the RAM across environments.  
-**`set_state_from(other: SMBEnv)`** can be used as a cleaner equivalent to `env = other.copy()`
+**`set_state_from(other: SMBEnv)`** can be used as a cleaner equivalent to `env = other.copy()`.  
+To dump an environment's state: **`save_state()`** returns the RAM + PPUState as a uint8 monodimensional numpy array, so it can be saved to disk and loaded with **`load_state(state: np.ndarray | bytes)`**.  
 
 The RAM in the environments can be hashed shallowly with `hash(env)`, so a `set` of environments is possible (might be useful in a search algorithm to avoid duplicates), but upon collision, to avoid false positives, the two hashes should be compared with `.equals()` or `==` which natively compare the RAM byte by byte with `std::memcmp`.  
 
