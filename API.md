@@ -142,7 +142,7 @@ print("Coins: ", env.get_coins()) # utility that reads the correct address autom
 # savestates are quick copies of RAM + PPUState
 save = env.copy()
 env.step(Input.LEFT, 60)
-env = save.copy()
+env.set_state_from(save) # equivalent to env = save.copy()
 
 if env == save: # RAM comparison
     print("'env' equals 'save' byte per byte!")
@@ -155,6 +155,11 @@ for i in range(len(envs) - 1): # step all but last
   
 if env.equals_any(envs):
     print("Found a match!")
+
+state = env.save_state() # full savestate of RAM + PPUState
+state.to_file("ram_dump.bin") # writing state to disk is possible (unlike .copy)
+
+env.load_state(state) # load the state
 ```
 
 **Summary:**  
@@ -180,11 +185,10 @@ All the RAM-reading utilities:
 \- **get_abs_x()** (Absolute X Position of Mario in the level: **(ram[0x6D] << 8) | ram[0x86]**)  
 \- **get_screen_x()** (Mario's X position on the screen from the left edge)  
 
-The environment's state is the RAM itself, it can be copied with **`copy()`** (which also copies the PPUState), and it can be compared with **`equals(env: SMBEnv)`** or **`equals_any(envs: Iterable[SMBEnv])`** (Which only compare the RAM).
-<!-- TODO add copy_at(env) ??? -->
+The environment's *state* is the RAM + PPUState (the latter contains information used for `get_frame`), **`copy()`** copies the entire environment state, **`equals(other: SMBEnv)`** and **`equals_any(envs: Iterable[SMBEnv])`** only compare the RAM across environments.  
+**`set_state_from(other: SMBEnv)`** can be used as a cleaner equivalent to `env = other.copy()`
 
-The environment's state can be hashed shallowly with `hash(env)`, so a `set` of environments can be made (for example in a search algorithm to avoid duplicates), but upon collision the two states should be compared with `.equals()` or `==` which natively compares via `std::memcmp`, to avoid false positives.  
-Hashing only applies to RAM, not PPUState.
+The RAM in the environments can be hashed shallowly with `hash(env)`, so a `set` of environments is possible (might be useful in a search algorithm to avoid duplicates), but upon collision, to avoid false positives, the two hashes should be compared with `.equals()` or `==` which natively compare the RAM byte by byte with `std::memcmp`.  
 
 #### Native Vectorization
 
