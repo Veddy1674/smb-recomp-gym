@@ -1,18 +1,24 @@
+from contextlib import contextmanager
 from datetime import datetime
+import gc
+from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 import platform
+import shutil
 import statistics
+import subprocess
+import sys
 from time import perf_counter
 from typing import Callable
 
-import numpy as np
 from nes_py import NESEnv
-import nes_py.nes_env as nes_env
 from nes_py._rom import ROM
+import nes_py.nes_env as nes_env
+import numpy as np
 from PIL import Image
 import stable_retro as retro
-from importlib.metadata import version
 
 from smb_native import SMBEnv
 
@@ -22,6 +28,55 @@ ROM_PATH = Path("assets/smb.nes")
 TAS_FM2_PATH = Path("benchmark/warpless.fm2")
 TAS_LAG_PATH = Path("benchmark/warpless_lag.txt") # for smb_native, which doesn't simulate lag frames!
 OUTPUT = Path("benchmark/results") # output for logging and graphs
+PINNED_CORE = 1 # logical cpu the benchmark is locked to, so the OS can't move it between cores
+
+def set_governor(core: int, governor: str) -> bool:
+    if shutil.which("cpupower") is None:
+        return False
+
+    # using -n so it fails if no root
+    command = ["sudo", "-n", "cpupower", "-c", str(core), "frequency-set", "-g", governor]
+
+    result = subprocess.run(command, capture_output=True, text=True)
+    return result.returncode == 0
+
+def read_sysfs(path: str) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+@contextmanager
+def performance_governor(core: int):
+    path = f"/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_governor"
+    previous = read_sysfs(path) # None on non-linux or no cpufreq
+
+    changed = False
+    if sys.platform == "linux" and previous not in (None, "performance"):
+        changed = set_governor(core, "performance")
+        if not changed:
+            print(f"Warning: Could not set governor (still '{previous}'), continuing anyway")
+    try:
+        yield
+    finally:
+        if changed:
+            assert previous is not None
+            set_governor(core, previous) # restore
+
+def pin_to_core(core: int) -> None:
+    # linux only: restricts this process to a single core
+    if not hasattr(os, "sched_setaffinity"):
+        return
+
+    os.sched_setaffinity(0, {core})
+
+def timed_call(func: Callable[..., tuple[float, np.ndarray, int]], **kwargs):
+    gc.collect()
+    gc.disable()
+    try:
+        return func(**kwargs)
+    finally:
+        gc.enable()
 
 def get_tas_actions(path: Path) -> tuple[list[int], list[int], np.ndarray]:
     with open(path, "r", encoding="utf-8") as f:
@@ -106,9 +161,9 @@ def cpu_name() -> str:
 
 def run_tas(OUTPUT: Path, envname: str, shortname: str, runs: int, warmup: int, func: Callable[..., tuple[float, np.ndarray, int]], **kwargs) -> dict:
     for _ in range(warmup):
-        func(**kwargs)
+        timed_call(func, **kwargs)
     
-    results = [func(**kwargs) for _ in range(runs)] # stores (time, rendered frame, frame count)
+    results = [timed_call(func, **kwargs) for _ in range(runs)] # stores (time, rendered frame, frame count)
     times = [r[0] for r in results]
 
     median = statistics.median(times)
@@ -127,6 +182,8 @@ def run_tas(OUTPUT: Path, envname: str, shortname: str, runs: int, warmup: int, 
         "fps": fps,
         "cpu": cpu_name(),
         "python": platform.python_version(),
+        "pinned_core": PINNED_CORE,
+        "governor": read_sysfs(f"/sys/devices/system/cpu/cpu{PINNED_CORE}/cpufreq/scaling_governor"),
         "libs": {lib: version(lib) for lib in ("nes_py", "stable-retro", "numpy")},
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
@@ -159,7 +216,7 @@ def bench_nes_py(rom_path: Path, actions: list[int]) -> tuple[float, np.ndarray,
         def _zero_fill(self):
             return 0
 
-    nes_env.ROM = DummyROM
+    nes_env.ROM = DummyROM # type: ignore
     
     env = NESEnv(str(rom_path))
     env.reset()
@@ -227,59 +284,73 @@ def bench_stable_retro(actions: np.ndarray) -> tuple[float, np.ndarray, int]:
     # +1 to account for the first action removed
     return t, s, len(actions) + 1
 
-if __name__ == "__main__":
+def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
 
     ACTIONS, ACTIONS_INV, ACTIONS_NP = get_tas_actions(TAS_FM2_PATH)
     LAG_FRAMES = get_lag_frames(TAS_LAG_PATH)
 
-    RUNS = 5
-    WARMUP = 1
+    NES_PY_RUNS = 5
+    NES_PY_WARMUP = 1
+
+    STABLE_RETRO_RUNS = 10
+    STABLE_RETRO_WARMUP = 1
+
+    SMB_NATIVE_RUNS = 50
+    SMB_NATIVE_WARMUP = 3
 
     # quick test for stable-retro, as it is executed last, if it fails
     # to run all the time is wasted and results.jsonl will be partially filled
     try:
-        retro.make("SuperMarioBros-Nes-v0")
+        retro.make("SuperMarioBros-Nes-v0").close()
     except FileNotFoundError:
         raise ValueError("'SuperMarioBros-Nes-v0' not found, try running: python -m stable_retro.import {FOLDER WHERE YOUR ROM IS, e.g: 'assets/'}")
 
-    print(f"Running each env {RUNS} times ({WARMUP} warmup)")
+    print("Benchmarking each backend multiple times (with warmups)...")
+    pin_to_core(PINNED_CORE)
 
     t = perf_counter()
 
-    nes_py_res = run_tas(
+    run_tas(
         OUTPUT,
         envname="\"nes-py\"/\"gym-super-mario-bros\"",
         shortname="nes_py",
-        runs=RUNS,
-        warmup=WARMUP,
+        runs=NES_PY_RUNS,
+        warmup=NES_PY_WARMUP,
 
         func=bench_nes_py,
         rom_path=ROM_PATH,
         actions=ACTIONS_INV
     )
 
-    smb_native_res = run_tas(
+    run_tas(
         OUTPUT,
         envname="\"smb-native\"",
         shortname="smb_native",
-        runs=RUNS,
-        warmup=WARMUP,
+        runs=SMB_NATIVE_RUNS,
+        warmup=SMB_NATIVE_WARMUP,
 
         func=bench_smb_native,
         actions=ACTIONS,
         lag_frames=LAG_FRAMES
     )
 
-    stable_retro_res = run_tas(
+    run_tas(
         OUTPUT,
         envname="\"stable-retro\"",
         shortname="stable_retro",
-        runs=RUNS,
-        warmup=WARMUP,
+        runs=STABLE_RETRO_RUNS,
+        warmup=STABLE_RETRO_WARMUP,
 
         func=bench_stable_retro,
         actions=ACTIONS_NP
     )
 
     print(f"\nTotal time elapsed: {perf_counter() - t:.2f}s")
+
+if __name__ == "__main__":
+    if "--set-governor" in sys.argv: # optional arg
+        with performance_governor(PINNED_CORE):
+            main()
+    else:
+        main()
