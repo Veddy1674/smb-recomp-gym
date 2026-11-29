@@ -19,6 +19,7 @@ build/
 __pycache__/
 *.egg-info/
 .venv/
+uv.lock
 
 perf.data
 perf.data.old
