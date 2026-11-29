@@ -14,6 +14,38 @@ TAS_FM2_PATH = Path("benchmark/warpless.fm2")
 TAS_LAG_PATH = Path("benchmark/warpless_lag.txt") # for smb_native, which doesn't simulate lag frames!
 OUTPUT = Path("benchmark/") # output for logging and graphs
 
+RAM_SIZE = 2048 # NES System RAM
+
+# addresses excluded from the "filtered" comparison, (start, end) both inclusive
+EXCLUSION_RANGES = [
+    (0x0100, 0x01FF), # stack: JSR return addresses etc
+    (0x00F0, 0x00FF), # sound, 16 addresses
+    (0x07B0, 0x07BB), # sound, 12 addresses
+    (0x07BD, 0x07C1), # sound, 5 addresses
+    (0x07C4, 0x07C7), # sound, 4 addresses
+    (0x07CA, 0x07CA), # sound, 1 address
+]
+FILTER_LABEL = "w/o stack & sound"
+
+def build_comparable_mask() -> np.ndarray:
+    # shape (RAM_SIZE,), True = address is compared, False = address is ignored
+    comparable = np.ones(RAM_SIZE, dtype=bool)
+
+    for start, end in EXCLUSION_RANGES:
+        comparable[start:end + 1] = False # +1 because end is inclusive
+
+    return comparable
+
+def find_valid_frame(index: int, valid_indices: np.ndarray) -> int:
+    # first non-lag frame at or after index
+    position = np.searchsorted(valid_indices, index)
+
+    # went past the last valid frame, backtrace to it
+    if position == len(valid_indices):
+        return int(valid_indices[-1])
+
+    return int(valid_indices[position])
+
 def run_stable_retro(actions: np.ndarray) -> tuple[float, np.ndarray]:
     try:
         env = retro.make(
@@ -33,8 +65,9 @@ def run_stable_retro(actions: np.ndarray) -> tuple[float, np.ndarray]:
     # loop
     all_ram = []
     for action in actions:
-        # obs is the RAM itself
-        ram = env.step(action)[0][:2048] # shape is 10240 (all memory), slice to 2048 (System RAM)
+        # obs is the RAM itself, shape is 10240 (all memory), slice to 2048 (System RAM)
+        # copy so the whole 10240 buffer isn't kept alive through the view
+        ram = env.step(action)[0][:RAM_SIZE].copy()
         all_ram.append(ram)
 
     t = perf_counter() - t
@@ -93,64 +126,52 @@ if __name__ == "__main__":
 
     framecount = stable_retro_rams.shape[0]
 
-    def print_single_match(i: int):
-        # convert negative index to positive (to print it)
-        if i < 0:
-            i = framecount + i
+    # ignore ram compares during lag frames
+    # (e.g: frame 2 from coldboot is usually 73.97% match because it compares smb-native's reset()
+    # and stable-retro where both reset() and step() were called, the latter 2 times, so it's not fair)
+    # (i + 1) because smb_native_rams[1:] shifted the indices by one
+    valid_mask = np.array([(i + 1) not in LAG_FRAMES for i in range(framecount)])
+    valid_indices = np.where(valid_mask)[0]
+    total_valid_frames = len(valid_indices) # excluding lag frames
 
-        # skip "i" if it's a lag frame
-        while i in LAG_FRAMES and i < framecount:
-            i += 10
+    comparable_addresses = build_comparable_mask()
+    print(f"Filtered comparison uses {comparable_addresses.sum()} / {RAM_SIZE} addresses ({FILTER_LABEL})")
 
-        # backtrace in the rare case it goes over framecount
-        if i >= framecount:
-            i = framecount - 1
-            while i in LAG_FRAMES and i >= 0:
-                i -= 1
-        
-        match = (stable_retro_rams[i] == smb_native_rams[i]).mean() * 100
+    all_mask = (stable_retro_rams == smb_native_rams) # shape (framecount, RAM_SIZE)
+    filtered_mask = all_mask[:, comparable_addresses] # shape (framecount, comparable addresses)
 
-        # match w/o stack
-        sr_no_stack = np.concatenate([stable_retro_rams[i][:256], stable_retro_rams[i][512:]])
-        sn_no_stack = np.concatenate([smb_native_rams[i][:256], smb_native_rams[i][512:]])
-        match_no_stack = (sr_no_stack == sn_no_stack).mean() * 100
+    match_per_frame = all_mask.mean(axis=1) * 100
+    filtered_match_per_frame = filtered_mask.mean(axis=1) * 100
 
-        print(f"RAM match at frame {i + 1}: {match:.2f}% (w/o stack: {match_no_stack:.2f}%)")
+    def format_match(i: int) -> str:
+        return f"{match_per_frame[i]:.2f}% ({FILTER_LABEL}: {filtered_match_per_frame[i]:.2f}%)"
+
+    def print_single_match(index: int):
+        # convert negative index to positive
+        if index < 0:
+            index = framecount + index
+
+        i = find_valid_frame(index, valid_indices)
+        print(f"RAM match at frame {i + 1}: {format_match(i)}")
 
     print_single_match(99)
     print_single_match(framecount // 2) # halfway
     print_single_match(-999) # 1000 frames before last
     print_single_match(-1) # last frame
 
-    # ignore ram compares during lag frames
-    # (e.g: frame 2 from coldboot is usually 73.97% match because it compares smb-native's reset()
-    # and stable-retro where both reset() and step() were called, the latter 2 times, so it's not fair)
-    valid_mask = np.array([(i + 1) not in LAG_FRAMES for i in range(framecount)])
+    overall_match = all_mask[valid_mask].mean() * 100
+    overall_filtered_match = filtered_mask[valid_mask].mean() * 100
 
-    all_mask: np.ndarray = (stable_retro_rams == smb_native_rams)
-    overall_match: float = all_mask[valid_mask].mean() * 100
-    match_per_frame: np.ndarray = all_mask.mean(axis=1) * 100
-
-    # parallel to above, but without stack (around 12.5% of total RAM so it's worth logging)
-    all_mask_no_stack = np.delete(all_mask, slice(256, 512), axis=1)
-    valid_all_mask_no_stack = all_mask_no_stack[valid_mask]
-
-    overall_match_no_stack = valid_all_mask_no_stack.mean() * 100
-    match_per_frame_no_stack = all_mask_no_stack.mean(axis=1) * 100
-
-    valid_indices = np.where(valid_mask)[0]
     valid_match_per_frame = match_per_frame[valid_mask]
-    
     idx_min = valid_indices[np.argmin(valid_match_per_frame)]
     idx_max = valid_indices[np.argmax(valid_match_per_frame)]
 
-    print(f"Overall RAM match: {overall_match:.2f}% (w/o stack: {overall_match_no_stack:.2f}%)")
-    print(f"Lowest RAM match: {match_per_frame[idx_min]:.2f}% (w/o stack: {match_per_frame_no_stack[idx_min]:.2f}%) at frame {idx_min + 1}")
-    print(f"Highest RAM match: {match_per_frame[idx_max]:.2f}% (w/o stack: {match_per_frame_no_stack[idx_max]:.2f}%) at frame {idx_max + 1}")
+    print(f"Overall RAM match: {overall_match:.2f}% ({FILTER_LABEL}: {overall_filtered_match:.2f}%)")
+    print(f"Lowest RAM match: {format_match(idx_min)} at frame {idx_min + 1}")
+    print(f"Highest RAM match: {format_match(idx_max)} at frame {idx_max + 1}")
 
-    perfect_matches_count = valid_all_mask_no_stack.all(axis=1).sum()
-    total_valid_frames = valid_mask.sum() # excluding lag frames
-    
-    print(f"Frames with 100% match (w/o stack): {perfect_matches_count} / {total_valid_frames} ({perfect_matches_count / total_valid_frames * 100:.2f}%)")
+    perfect_matches_count = filtered_mask[valid_mask].all(axis=1).sum()
+
+    print(f"Frames with 100% RAM match ({FILTER_LABEL}): {perfect_matches_count} / {total_valid_frames} ({perfect_matches_count / total_valid_frames * 100:.2f}%)")
 
     print(f"\nTotal time elapsed: {perf_counter() - t:.2f}s")
