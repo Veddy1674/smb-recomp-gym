@@ -8,7 +8,7 @@ A statically recompiled [Super Mario Bros.](https://en.wikipedia.org/wiki/Super_
 
 ***
 
-As shown in the graph, specifically for my **Ryzen 7 5700X3D**, the recomp runs over 37.3x faster than nes-py (wrapped by [gym-super-mario-bros](https://github.com/Kautenja/gym-super-mario-bros)) and 12.1x faster than stable-retro.  
+As shown in the graph, specifically for my **Ryzen 7 5700X**, the recomp runs over 32.6x faster than nes-py (wrapped by [gym-super-mario-bros](https://github.com/Kautenja/gym-super-mario-bros)) and 12.1x faster than stable-retro.  
 This benchmark specifically play backs a [famous TAS](https://tasvideos.org/1715M) called "warps", sequentially for each emulator to compare, to reduce as much as possible variance related to code branching and randomness.  
 
 Have a look at additional [**Benchmark Results**](#benchmark-results) or see [**Limitations**](#limitations).
@@ -138,10 +138,16 @@ python benchmark/run_envs.py
 python benchmark/make_graphs.py
 ```
 [`run_envs.py`](benchmark/run_envs.py) runs the TAS on different emulators and this recomp, sequentially, multiple times and with warmups, then outputs the results to `benchmark/results/results.jsonl`.  
+As an optional argument, `--set-governor` (**Linux-only**, needs `cpupower`) switches the CPU core the benchmark is pinned to into the `performance` frequency governor for the duration of the run (so the clock doesn't ramp up and down mid-benchmark), then restores the previous governor when it finishes.  
+Changing the governor requires root, so you should run `sudo -v` first, it caches your sudo password for a few minutes, so the script can call `sudo` non-interactively (`sudo -n`), if it can't get root, it prints a warning and runs the benchmark anyway.  
+This is optional: without it the benchmark still works on every platform, results just might vary slightly more between runs.
+
 [`make_graphs.py`](benchmark/make_graphs.py) then processes the results and generates a graph in `benchmark/results/`.  
 
 My own results were left over as [`benchmark/results/readme_results.jsonl`](benchmark/results/readme_results.jsonl) to prove the graph's source.  
 `warpless.fm2` and `warpless_lag.txt` were left over for you to quickly run the TAS yourself and see what the .txt should look like where lag frames are noted.
+
+#### This section is WIP!
 
 ### Proving Accuracy and Determinism
 
