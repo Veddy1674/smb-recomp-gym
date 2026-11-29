@@ -104,7 +104,7 @@ struct alignas(64) SMBEnv {
             0x02 : Entering reversed-L pipe
             0x03 : Going down a pipe
             0x04 : Auto-walk from flagpole/axe
-            0x05 : Some otheer auto-walk
+            0x05 : Some other auto-walk
             0x06 : Dead
             0x07 : Entering area
             0x08 : Normal
