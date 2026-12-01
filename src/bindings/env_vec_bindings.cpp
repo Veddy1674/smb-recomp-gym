@@ -250,6 +250,24 @@ void BindSMBEnvVec(nb::module_& m) {
             "Raises:\n    ValueError: If `preset` is invalid."
         )
 
+        .def("reset_all",
+            [](SMBEnvVec& vec, nb::sequence presets) {
+                if (nb::len(presets) != vec.Size())
+                    throw nb::value_error("presets must have exactly one element per environment");
+
+                std::vector<ResetPreset> parsed;
+                parsed.reserve(vec.Size());
+                for (size_t i = 0; i < vec.Size(); i++)
+                    parsed.push_back(ParsePreset(nb::cast<std::string_view>(presets[i])));
+
+                nb::gil_scoped_release release;
+                vec.ResetAll(parsed.data());
+            },
+            "presets"_a,
+            nb::sig("def reset_all(self, presets: Sequence[str]) -> None"),
+            "Reset each environment to its corresponding preset. `presets` must have one preset name per environment."
+        )
+
         .def("step_all",
             [](SMBEnvVec& vec, Actions actions, int times) {
                 if (actions.shape(0) != vec.Size())
@@ -260,6 +278,16 @@ void BindSMBEnvVec(nb::module_& m) {
             },
             "actions"_a, "times"_a = 1,
             "Advance every env `times` frames; env i holds actions[i] (uint8 Input bitmask) the whole time."
+        )
+
+        .def("step_all",
+            [](SMBEnvVec& vec, uint8_t action, int times) {
+                nb::gil_scoped_release release;
+                vec.StepAll(action, times);
+            },
+            "action"_a, "times"_a = 1,
+            nb::sig("def step_all(self, action: int, times: int = 1) -> None"),
+            "Advance every env `times` frames, holding the same `action` (uint8 Input bitmask) in each env."
         )
 
         // rendering:
