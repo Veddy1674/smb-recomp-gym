@@ -30,6 +30,14 @@ void SMBEnvVec::ResetAll(ResetPreset preset) noexcept {
         envs[i].Reset(preset);
 }
 
+void SMBEnvVec::ResetAll(const ResetPreset* presets) noexcept {
+    const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(envs.size());
+
+    #pragma omp parallel for schedule(static)
+    for (std::ptrdiff_t i = 0; i < count; i++)
+        envs[i].Reset(presets[i]);
+}
+
 void SMBEnvVec::StepAll(const uint8_t* actions, int times) noexcept {
     const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(envs.size());
 
@@ -41,6 +49,14 @@ void SMBEnvVec::StepAll(const uint8_t* actions, int times) noexcept {
     #pragma omp parallel for schedule(static)
     for (std::ptrdiff_t i = 0; i < count; i++)
         envs[i].Step(actions[i], times);
+}
+
+void SMBEnvVec::StepAll(uint8_t action, int times) noexcept {
+    const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(envs.size());
+
+    #pragma omp parallel for schedule(static)
+    for (std::ptrdiff_t i = 0; i < count; i++)
+        envs[i].Step(action, times);
 }
 
 void SMBEnvVec::RenderFrameAll(uint8_t* buffer, RenderMode renderMode) const noexcept {

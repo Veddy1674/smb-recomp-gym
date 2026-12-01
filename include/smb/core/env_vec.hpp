@@ -57,9 +57,13 @@ struct SMBEnvVec {
 
     // parallel
     void ResetAll(ResetPreset preset = ResetPreset::TitleScreen) noexcept;
+    // parallel, 'presets' has this->Size() elements
+    void ResetAll(const ResetPreset* presets) noexcept;
 
     // parallel, 'actions' has this->Size() elements, actions held for 'times' frames
     void StepAll(const uint8_t* actions, int times = 1) noexcept;
+    // parallel, the same action is held for 'times' frames in every env
+    void StepAll(uint8_t action, int times = 1) noexcept;
 
     // parallel, 'buffer' holds this->Size() * FrameBytesOf(renderMode) bytes
     void RenderFrameAll(uint8_t* buffer, RenderMode renderMode) const noexcept;
